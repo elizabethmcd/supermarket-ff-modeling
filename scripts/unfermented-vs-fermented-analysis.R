@@ -2,6 +2,8 @@ library(tidyverse)
 library(DESeq2)
 library(ggrepel)
 library(msigdbr)
+library(pheatmap)
+library(fgsea)
 
 ###############################
 # Unfermented vs fermented expression profiles
@@ -142,6 +144,7 @@ gsea_res <- lapply(split(ferm_res_df, ferm_res_df$fermented), function(df) {
         maxSize  = 500,
         eps      = 0)
 })
+
 
 gsea_all <- data.table::rbindlist(gsea_res, idcol = "fermented") %>%
   as.data.frame()

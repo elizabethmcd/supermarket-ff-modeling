@@ -1,7 +1,8 @@
-library(maaslin3)
 library(vegan)
 library(tidyverse)
 library(patchwork)
+library(ggiraph)
+library(htmlwidgets)
 
 ###############################
 # Test associations of microbes/metabolites with metadata and IFN bioactivity
@@ -17,8 +18,8 @@ plot_pcoa <- function(d, meta, title) {
     rownames_to_column("sample_code") %>%
     left_join(meta, by = "sample_code")
   plt <- ggplot(df, aes(PCoA1, PCoA2,
-                        colour = substrate_category,
-                        shape  = substrate_category)) +
+                        colour = super_category,
+                        shape  = super_category)) +
     geom_point(size = 3, alpha = 0.9) +
     stat_ellipse(level = 0.95, linetype = 2, linewidth = 0.4,
                  alpha = 0.6, show.legend = FALSE) +
@@ -33,8 +34,18 @@ plot_pcoa <- function(d, meta, title) {
   list(plot = plt, pcoa = p)
 }
 
+# read in metadata and select columns for different metadata categories
+sample_metadata <- read_tsv("metadata/cleaned-combined-metadata-sheet.tsv") %>% 
+  select(sample_code, sample, substrate_category, super_category, food_ontology_high)
+
 # sample substrate category for uniform palettes 
 cats   <- sort(unique(sample_metadata$substrate_category))
+pal14 <- c("#E6194B", "#3CB44B", "#4363D8", "#F58231", "#911EB4",
+           "#42D4F4", "#F032E6", "#BFEF45", "#469990", "#9A6324",
+           "#800000", "#808000", "#000075", "#FFD700")
+
+shapes14 <- rep(c(16, 17, 15, 18, 8, 4, 3), length.out = 14)
+
 pal_named    <- setNames(pal14[seq_along(cats)], cats)
 shapes_named <- setNames(shapes14[seq_along(cats)], cats)
 
@@ -46,9 +57,6 @@ shapes_named <- setNames(shapes14[seq_along(cats)], cats)
 sylph_profiles <- read_tsv("results/metagenomics/2026-01-30-seqcoast-supermarket-sweep-profiles.tsv") %>% 
   dplyr::rename(relative_abundance = Sequence_abundance) %>% 
   select(sample_code, species, relative_abundance)
-
-sample_metadata <- read_tsv("metadata/cleaned-combined-metadata-sheet.tsv") %>% 
-  select(sample_code, substrate_category)
 
 # pivot sylph relative abundance wide to long with species as columns
 abund <- sylph_profiles %>% 
@@ -76,15 +84,9 @@ scores_df <- as.data.frame(pcoa$points) %>%
   left_join(meta, by="sample_code")
 
 # plot with substrate category coloring the points
-pal14 <- c("#E6194B", "#3CB44B", "#4363D8", "#F58231", "#911EB4",
-           "#42D4F4", "#F032E6", "#BFEF45", "#469990", "#9A6324",
-           "#800000", "#808000", "#000075", "#FFD700")
-
-shapes14 <- rep(c(16, 17, 15, 18, 8, 4, 3), length.out = 14)
-
 ggplot(scores_df, aes(PCoA1, PCoA2,
-                      colour = substrate_category,
-                      shape  = substrate_category)) +
+                      colour = super_category,
+                      shape  = super_category)) +
   geom_point(size = 3, alpha = 0.9) +
   stat_ellipse(level = 0.95, linetype = 2, linewidth = 0.4,
                alpha = 0.6, show.legend = FALSE) +
@@ -177,7 +179,7 @@ pal14 <- c("#E6194B", "#3CB44B", "#4363D8", "#F58231", "#911EB4",
 
 shapes14 <- rep(c(16, 17, 15, 18, 8, 4, 3), length.out = 14)
 
-ggplot(scores_df, aes(PCoA1, PCoA2, colour = substrate_category, shape = substrate_category)) +
+ggplot(scores_df, aes(PCoA1, PCoA2, colour = super_category, shape = super_category)) +
   geom_point(size = 3, alpha = 0.9) +
   stat_ellipse(level = 0.95, linetype = 2, linewidth = 0.4,
                alpha = 0.6, show.legend = FALSE) +
@@ -196,8 +198,57 @@ metab_jac <- plot_pcoa(jac_met, metab_met, "Metabolomics – Jaccard (presence/a
 
 combined_metabolomics_pcoa_plots <- metab_euc$plot / metab_jac$plot + plot_layout(guides = "collect")
 
+combined_metabolomics_pcoa_plots
+
 ggsave("figures/metabolomics-pcoa-comp-distances.png", combined_metabolomics_pcoa_plots, width=10, height=12, units=c("in"))
 
 adonis2(jac_met ~ substrate_category, data = metab_met, permutations = 999)
 adonis2(jac_mg ~ substrate_category, data = meta, permutations = 999)
 anova(betadisper(jac_met, metab_met$substrate_category))
+
+# make an interactive plot of the metabolomics PCoA plots to hover over and see the sample name and super category for individual points
+scores_df$tooltip_text <- paste0(
+  "Sample: ", scores_df$sample,
+  "\nCategory: ", scores_df$super_category
+)
+
+p <- ggplot(scores_df, aes(PCoA1, PCoA2, colour = super_category, shape = super_category)) +
+  geom_point_interactive(
+    aes(tooltip = tooltip_text, data_id = sample),
+    size = 3,
+    alpha = 0.9
+  ) +
+  stat_ellipse(
+    level = 0.95,
+    linetype = 2,
+    linewidth = 0.4,
+    alpha = 0.6,
+    show.legend = FALSE
+  ) +
+  scale_colour_manual(values = pal14) +
+  scale_shape_manual(values = shapes14) +
+  labs(
+    x = paste0("PCoA1 (", pct[1], "%)"),
+    y = paste0("PCoA2 (", pct[2], "%)"),
+    colour = "Substrate category",
+    shape = "Substrate category",
+    title = "HILIC metabolome – Euclidean (log10, Pareto-scaled)"
+  ) +
+  theme_bw() +
+  guides(colour = guide_legend(override.aes = list(size = 4)))
+
+girafe(ggobj = p)
+
+# save as widget
+g <- girafe(
+  ggobj = p,
+  width_svg = 8,
+  height_svg = 6
+)
+
+# selfcontained = TRUE bundles JS/CSS into one shareable .html file
+saveWidget(
+  widget = g,
+  file = "results/metabolomics/hil_pcoa_interactive.html",
+  selfcontained = TRUE
+)

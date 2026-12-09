@@ -1,4 +1,4 @@
-
+*Tmp*
 *.rds
 results/rnaseq/*.gz
 .RData
