@@ -39,7 +39,7 @@ sample_metadata <- read_tsv("metadata/cleaned-combined-metadata-sheet.tsv") %>%
   select(sample_code, sample, substrate_category, super_category, food_ontology_high)
 
 # sample substrate category for uniform palettes 
-cats   <- sort(unique(sample_metadata$substrate_category))
+cats   <- sort(unique(sample_metadata$super_category))
 pal14 <- c("#E6194B", "#3CB44B", "#4363D8", "#F58231", "#911EB4",
            "#42D4F4", "#F032E6", "#BFEF45", "#469990", "#9A6324",
            "#800000", "#808000", "#000075", "#FFD700")
@@ -100,8 +100,8 @@ ggplot(scores_df, aes(PCoA1, PCoA2,
   theme_bw() +
   guides(colour = guide_legend(ncol = 1, override.aes = list(size = 4)))
 
-adonis2(bc ~ substrate_category, data = meta, permutations = 999)
-anova(betadisper(bc, meta$substrate_category))
+adonis2(bc ~ super_category, data = meta, permutations = 999)
+anova(betadisper(bc, meta$super_category))
 
 # binary Jaccard sitance
 jac_mg <- vegdist(abund > 0, method = "jaccard")
@@ -111,6 +111,7 @@ mg_bc  <- plot_pcoa(bc,     meta, "Metagenomics – Bray–Curtis")
 mg_jac <- plot_pcoa(jac_mg, meta, "Metagenomics – Jaccard (presence/absence)")
 
 combined_mg_plot <- mg_bc$plot / mg_jac$plot + plot_layout(guides = "collect")
+combined_mg_plot
 
 ggsave("figures/metagenomics-pcoa-comp-distances.png", combined_mg_plot, width=10, height=12, units=c("in"))
 
@@ -133,7 +134,7 @@ hilic_wide[is.na(hilic_wide)] <- 0
 
 metab_met <- sample_metadata %>%
   filter(sample_code %in% rownames(hilic_wide),
-         !is.na(substrate_category))
+         !is.na(super_category))
 metab_met <- metab_met[match(intersect(rownames(hilic_wide), metab_met$sample_code),
                              metab_met$sample_code), ]
 keep <- metab_met$sample_code
@@ -252,3 +253,7 @@ saveWidget(
   file = "results/metabolomics/hil_pcoa_interactive.html",
   selfcontained = TRUE
 )
+
+###############################
+# Statistical associations and tests
+###############################
