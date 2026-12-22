@@ -255,5 +255,201 @@ saveWidget(
 )
 
 ###############################
-# Statistical associations and tests
+# Statistical associations with IFN bioactivity
+# Global structure associations
 ###############################
+# read in filtered bioactivity table, calculate median IFN
+filtered_ifn_bioactivity <- read_tsv("results/bioactivity/filtered-ifn-bioactivity-df.tsv")
+median_ifn_bioactivity <- filtered_ifn_bioactivity %>% 
+  group_by(sample_code) %>% 
+  mutate(median_bioactivity = median(normalized_IFN)) %>% 
+  select(sample_code, median_bioactivity) %>% 
+  distinct()
+
+# merge with metadata
+median_ifn_metadata <- left_join(median_ifn_bioactivity, sample_metadata)
+
+# function for aligning distance matrices with metadata and non-NA IFN samples
+subset_for_ifn <- function(d_obj, meta_df, col = "median_bioactivity") {
+  d_mat <- as.matrix(d_obj)
+  avail <- rownames(d_mat)
+  
+  m <- meta_df %>%
+    filter(!is.na(.data[[col]]), sample_code %in% avail) %>%
+    distinct(sample_code, .keep_all = TRUE)
+  
+  # Optional: inspect which IFN samples were dropped from this omics matrix
+  dropped <- setdiff(
+    meta_df$sample_code[!is.na(meta_df[[col]])],
+    m$sample_code
+  )
+  if (length(dropped) > 0) {
+    message("Excluded from distance matrix (no profile): ", paste(dropped, collapse = ", "))
+  }
+  
+  d_sub <- as.dist(d_mat[m$sample_code, m$sample_code, drop = FALSE])
+  list(d = d_sub, meta = m)
+}
+
+mg_ifn  <- subset_for_ifn(bc, median_ifn_metadata, "median_bioactivity")
+met_ifn <- subset_for_ifn(d_euc_k, median_ifn_metadata, "median_bioactivity")
+
+# community-level tests controlling for substrate category
+# Continuous IFN (unadjusted)
+adonis2(mg_ifn$d  ~ median_bioactivity, data = mg_ifn$meta, permutations = 999)
+adonis2(met_ifn$d ~ median_bioactivity, data = met_ifn$meta, permutations = 999)
+
+# Adjusted for super_category (tests whether IFN explains variance *after* food type)
+adonis2(mg_ifn$d ~ super_category + median_bioactivity,
+        data = mg_ifn$meta, permutations = 999, by = "margin")
+
+adonis2(met_ifn$d ~ super_category + median_bioactivity,
+        data = met_ifn$meta, permutations = 999, by = "margin")
+
+###############################
+# Statistical associations with IFN bioactivity
+# Individual features - individual species/metabolites and corrected for substrate category
+###############################
+correlate_features <- function(feat_mat, meta_df, col = "median_bioactivity") {
+  avail <- rownames(feat_mat)
+  if (is.null(avail)) stop("feat_mat must have sample_code rownames.")
+  
+  m <- meta_df %>%
+    filter(!is.na(.data[[col]]), !is.na(sample_code), sample_code %in% avail) %>%
+    distinct(sample_code, .keep_all = TRUE)
+  
+  dropped <- setdiff(
+    meta_df$sample_code[!is.na(meta_df[[col]])],
+    m$sample_code
+  )
+  if (length(dropped) > 0) {
+    message("Excluded from feature correlation (no matrix row): ", paste(dropped, collapse = ", "))
+  }
+  
+  mat <- feat_mat[m$sample_code, , drop = FALSE]
+  y <- m[[col]]
+  
+  res <- apply(mat, 2, function(x) {
+    ok <- complete.cases(x, y)
+    if (sum(ok) < 3 || sd(x[ok]) == 0 || sd(y[ok]) == 0) {
+      return(c(n = sum(ok), rho = NA_real_, p = NA_real_))
+    }
+    ct <- suppressWarnings(cor.test(x[ok], y[ok], method = "spearman", exact = FALSE))
+    c(n = sum(ok), rho = unname(ct$estimate), p = ct$p.value)
+  })
+  
+  as.data.frame(t(res)) %>%
+    rownames_to_column("feature") %>%
+    filter(!is.na(p)) %>%
+    mutate(q = p.adjust(p, method = "BH")) %>%
+    arrange(q, desc(abs(rho)))
+}
+
+# Run on metagenomics species (filtered to >=10% prevalence)
+abund_filt <- abund[, colSums(abund > 0) >= 0.10 * nrow(abund), drop = FALSE]
+mg_cors <- correlate_features(abund_filt, median_ifn_metadata, "median_bioactivity")
+
+# Run on normalized/log-transformed metabolomics matrix (X)
+met_cors <- correlate_features(X, median_ifn_metadata, "median_bioactivity")
+
+head(mg_cors, 15)
+head(met_cors, 50)
+
+# function to control for substrate category with individual correlations
+correlate_features_adj <- function(feat_mat, meta_df,
+                                   col = "median_bioactivity",
+                                   covar = "super_category") {
+  avail <- rownames(feat_mat)
+  m <- meta_df %>%
+    filter(!is.na(.data[[col]]), !is.na(.data[[covar]]),
+           !is.na(sample_code), sample_code %in% avail) %>%
+    distinct(sample_code, .keep_all = TRUE)
+  
+  mat <- feat_mat[m$sample_code, , drop = FALSE]
+  y <- m[[col]]
+  cov_vec <- factor(m[[covar]])
+  
+  rows <- lapply(colnames(mat), function(fname) {
+    x <- mat[, fname]
+    df_tmp <- tibble(y = y, x = x, cov = cov_vec) %>% filter(complete.cases(.))
+    if (nrow(df_tmp) < 5 || sd(df_tmp$x) == 0 || nlevels(droplevels(df_tmp$cov)) < 1) {
+      return(NULL)
+    }
+    fit <- lm(y ~ x + cov, data = df_tmp)
+    sm <- summary(fit)$coefficients
+    if (!"x" %in% rownames(sm)) return(NULL)
+    tibble(
+      feature  = fname,
+      n_adj    = nrow(df_tmp),
+      est_adj  = sm["x", "Estimate"],
+      t_adj    = sm["x", "t value"],
+      p_adj    = sm["x", "Pr(>|t|)"]
+    )
+  })
+  
+  bind_rows(rows) %>%
+    mutate(q_adj = p.adjust(p_adj, method = "BH")) %>%
+    arrange(q_adj, desc(abs(est_adj)))
+}
+
+# Restrict to the top 50 metabolomics features from your Spearman table
+met_features <- met_cors %>%
+  pull(feature)
+
+# Run adjusted models on all features (BH FDR is now computed across all of them)
+met_adj <- correlate_features_adj(
+  feat_mat = X[, intersect(met_features, colnames(X)), drop = FALSE],
+  meta_df  = median_ifn_metadata,
+  col      = "median_bioactivity",
+  covar    = "super_category"
+)
+
+# Join unadjusted Spearman and adjusted LM results across all features
+met_comp <- met_cors %>%
+  filter(feature %in% met_features) %>%
+  left_join(met_adj, by = "feature") %>%
+  mutate(
+    sig_adj = case_when(
+      !is.na(q_adj) & q_adj < 0.05 ~ "FDR < 0.05 (adj)",
+      !is.na(p_adj) & p_adj < 0.05 ~ "Nominal p < 0.05 (adj)",
+      TRUE ~ "Not significant (adj)"
+    ),
+    feature_short = str_remove(feature, "_\\[M[+-].*$")
+  )
+
+# Inspect candidates that survive controlling for super_category
+metabolite_candidates <- met_comp %>%
+  filter(p_adj < 0.05) %>%
+  arrange(q_adj, p_adj) %>%
+  select(feature_short, rho, q_spearman = q, est_adj, p_adj, q_adj)
+
+write_tsv(metabolite_candidates, "results/metabolomics/metabolite_spearman_correlation_substrate_correction_signf_candidates.tsv")
+
+# check super category sizes 
+meta_ifn_X <- median_ifn_metadata %>%
+  distinct(sample_code, .keep_all = TRUE) %>%
+  filter(sample_code %in% rownames(X), !is.na(median_bioactivity), !is.na(super_category))
+
+meta_ifn_X %>% 
+  group_by(super_category) %>% 
+  count()
+
+tsv_plot_df <- metabolite_candidates %>% 
+  mutate(
+    neg_log10_p = -log10(p_adj),
+    dir_adj = if_else(est_adj >= 0, "Positive (adj)", "Negative (adj)"),
+    label = if_else(p_adj < 0.0015 | q_adj < 0.25, feature_short, NA_character_)
+  )
+
+ggplot(tsv_plot_df, aes(x = est_adj, y = neg_log10_p, colour = dir_adj)) +
+  geom_hline(yintercept = -log10(0.05), linetype = "dashed", colour = "grey50") +
+  geom_point(alpha = 0.8, size = 2.2) +
+  ggrepel::geom_text_repel(aes(label = label), size = 3, max.overlaps = 15, show.legend = FALSE) +
+  scale_colour_manual(values = c("Positive (adj)" = "#D95F02", "Negative (adj)" = "#1B9E77")) +
+  labs(
+    x = "Adjusted LM slope (controlling for super_category)",
+    y = expression(-log[10](p[adj])),
+    colour = NULL,
+    title = "No HILIC features pass full-metabolome FDR after substrate adjustment"
+  ) +
+  theme_bw()
